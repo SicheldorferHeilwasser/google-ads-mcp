@@ -5,6 +5,24 @@
 .gemini
 .vscode
 
+# Local secrets, credentials and deployment overrides (never commit these).
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+client_secret*.json
+service_account*.json
+service-account*.json
+application_default_credentials.json
+google-ads.yaml
+google_ads.yaml
+/tools_config.yaml
+.venv/
+venv/
+.aws/
+.DS_Store
+
 # Distribution / packaging
 .Python
 build/

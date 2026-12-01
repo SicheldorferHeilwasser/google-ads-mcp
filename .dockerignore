@@ -1,0 +1,24 @@
+# Only runtime sources and packaging inputs belong in the build context.
+# In particular, omit Git history, local overrides, state, tests and build files.
+**
+!ads_mcp/
+!ads_mcp/**
+!pyproject.toml
+!MANIFEST.in
+!README.md
+!LICENSE
+
+# Never re-include credentials or Python caches beneath the source directory.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/credentials*.json
+**/client_secret*.json
+**/service_account*.json
+**/service-account*.json
+**/application_default_credentials.json
+**/google-ads.yaml
+**/google_ads.yaml
+**/__pycache__
+**/*.pyc

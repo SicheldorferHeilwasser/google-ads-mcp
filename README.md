@@ -11,6 +11,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that e
   - [3. Configure Your MCP Client](#3-configure-your-mcp-client)
 - [Tools & Resources](#tools--resources)
   - [Available Tools](#available-tools)
+  - [Keyword Planner Research](#keyword-planner-research)
   - [Available Resources](#available-resources)
 - [Configuration & Security](#configuration--security)
   - [Propose & Confirm Safety Workflow](#propose--confirm-safety-workflow)
@@ -28,6 +29,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that e
 The Google Ads MCP Server exposes [MCP Tools](https://modelcontextprotocol.io/docs/concepts/tools) and [MCP Resources](https://modelcontextprotocol.io/docs/concepts/resources) backed by the [Google Ads API](https://developers.google.com/google-ads/api/reference/rpc/latest/overview). It supports:
 
 - **Read & reporting workflows**: GAQL queries, accessible customer discovery, resource field metadata, and API reference resources.
+- **Keyword research**: Keyword ideas, historical metrics, planless forecasts, and geographic target lookup through the official Google Ads Python SDK.
 - **Guarded account mutations**: Asset creation, video uploads, and label management protected by a two-step **Propose & Confirm** workflow.
 - **Flexible deployment**: Run locally over `stdio` with Application Default Credentials, or over **Streamable HTTP** with FastMCP's OAuth proxy and structured audit logging.
 
@@ -164,10 +166,246 @@ By default, tools are mounted with their category namespace prefix (`<namespace>
 | `search_search` | `search` | Read | Queries Google Ads account data using GAQL (Google Ads Query Language). |
 | `metadata_get_resource_metadata` | `metadata` | Read | Retrieves selectable, filterable, and sortable field metadata for a Google Ads API resource (e.g., `campaign`). |
 | `customers_list_accessible_customers` | `customers` | Read | Lists customer IDs directly accessible to the authenticated user. |
+| `keyword_planner_generate_keyword_ideas` | `keyword_planner` | Read | Generates keyword ideas from keywords and/or a URL, with volume history, competition and bid estimates. |
+| `keyword_planner_get_historical_metrics` | `keyword_planner` | Read | Retrieves historical volume, competition and bids for up to 10,000 keywords. |
+| `keyword_planner_get_keyword_forecast` | `keyword_planner` | Read | Returns available aggregate forecast metrics for hypothetical keywords and bids without creating entities. |
+| `keyword_planner_search_geo_targets` | `keyword_planner` | Read | Finds geographic target IDs and canonical names, optionally filtered by country. |
 | `assets_create_asset` | `assets` | Mutate | Creates Google Ads assets (`TEXT`, `IMAGE`, `YOUTUBE_VIDEO`, `SITELINK`, `CALLOUT`, `STRUCTURED_SNIPPET`, plus additional types via `extra_params`). Note: `image_asset_path` is local `stdio` only; use base64 `image_asset_data` over HTTP. |
 | `assets_upload_video_asset` | `assets` | Mutate | Uploads a local video file to YouTube via a background task so it can be referenced by video assets (local `stdio` mode only). |
 | `labels_manage_labels` | `labels` | Mutate | Creates, updates, and removes account labels. |
 | `labels_manage_label_associations` | `labels` | Mutate | Creates and removes label associations on `CAMPAIGN`, `CUSTOMER`, `AD_GROUP`, and `AD_GROUP_CRITERION` resources. |
+
+### Keyword Planner Research
+
+These four tools use the existing server, client factory, authentication,
+manager-account handling and audit middleware. They do not create or modify
+campaigns, keywords, budgets, account settings, or persistent KeywordPlan
+entities. No new credentials, OAuth flow, or runtime dependency is needed.
+
+The bundled configuration enables the `keyword_planner` namespace. If you have
+an existing custom tools configuration, explicitly add it to that configuration;
+omitted namespaces stay disabled. Per-tool permissions and custom prefixes work
+as for existing tools. For example, alongside your other namespace settings:
+
+```yaml
+namespaces:
+  keyword_planner:
+    enabled: true
+    prefix: keyword_planner
+    enabled_tools:
+      - generate_keyword_ideas
+      - get_historical_metrics
+      - get_keyword_forecast
+      - search_geo_targets
+```
+
+Use `keyword_planner: false` to disable the category, or `prefix: ""` to expose
+the four unprefixed tool names. Existing namespace settings remain independent.
+
+The following are MCP tool argument objects with synthetic example inputs.
+Replace the customer ID with an accessible account; optionally add
+`"login_customer_id": "YOUR_MANAGER_CUSTOMER_ID"` when accessing it through a
+manager. An omitted manager ID retains the existing
+`GOOGLE_ADS_LOGIN_CUSTOMER_ID` fallback.
+
+**Find geographic targets** — `keyword_planner_search_geo_targets`:
+
+```json
+{
+  "location_names": ["Vienna", "Graz"],
+  "country_code": "AT",
+  "locale": "de"
+}
+```
+
+Returns `id`, `resource_name`, `name`, `canonical_name`, `country_code`,
+`target_type` and `status` where available. This constants service does not
+require a customer ID. A request accepts up to 25 location names.
+
+**Generate ideas** — `keyword_planner_generate_keyword_ideas`:
+
+```json
+{
+  "customer_id": "1234567890",
+  "seed_keywords": ["space travel", "moon cruise"],
+  "website_url": "https://example.com",
+  "geo_target_ids": ["2840"],
+  "language_id": "1000",
+  "network": "GOOGLE_SEARCH",
+  "page_size": 100
+}
+```
+
+Provide 1–20 seed keywords, an HTTP(S) URL, or both. Keywords are nonblank and
+at most 80 characters. `geo_target_ids` accepts up to 10 IDs or
+`geoTargetConstants/ID` resource names; `language_id` accepts an ID or
+`languageConstants/ID`. Omitted/empty geos mean worldwide; omitted language means
+all languages. Set targeting explicitly for regional research. Network options
+are `GOOGLE_SEARCH` (default) and `GOOGLE_SEARCH_AND_PARTNERS`.
+
+Only one page is fetched per call (maximum `page_size`: 10,000). If
+`next_page_token` is present, pass it as `page_token` with the same other
+arguments after waiting at least one second. `total_size` is Google's result
+estimate, when present. Optional `start_month`/`end_month` follow the historical
+metrics format below.
+
+**Retrieve historical metrics** — `keyword_planner_get_historical_metrics`:
+
+```json
+{
+  "customer_id": "1234567890",
+  "keywords": ["space travel", "moon cruise"],
+  "geo_target_ids": ["2840"],
+  "language_id": "1000",
+  "network": "GOOGLE_SEARCH",
+  "start_month": "2026-01",
+  "end_month": "2026-10"
+}
+```
+
+Accepts up to 10,000 keywords. Provide both inclusive `YYYY-MM` bounds or omit
+both for Google's default past 12 months. Google documents up to four years of
+search history and may return only the available subset of the requested range.
+The tools never fill missing months or synthesize missing keyword rows. Google
+can merge near-exact keywords; `close_variants` preserves that information.
+Historical bid estimates are the returned top-of-page bid range, not a monthly
+bid time series. Average CPC is requested for historical metrics where provided
+by the API (Google marks this metric as legacy).
+
+Both ideas and historical results contain `metrics.avg_monthly_searches`,
+`monthly_search_volumes`, `competition`, `competition_index`,
+`low_top_of_page_bid`, `high_top_of_page_bid`, and `average_cpc` when available.
+Monthly entries contain `year`, named `month` (for example `JANUARY`), and
+`monthly_searches`.
+
+**Forecast hypothetical keywords** — `keyword_planner_get_keyword_forecast`:
+
+```json
+{
+  "customer_id": "1234567890",
+  "keywords": [
+    {"text": "space travel", "match_type": "EXACT"},
+    {"text": "moon cruise", "match_type": "PHRASE"}
+  ],
+  "geo_target_ids": ["2840"],
+  "language_id": "1000",
+  "start_date": "2027-01-01",
+  "end_date": "2027-01-31",
+  "bidding_strategy": "MANUAL_CPC",
+  "max_cpc_bid_micros": 1500000,
+  "daily_budget_micros": 10000000
+}
+```
+
+Accepts up to 10,000 keyword objects. Match types are `EXACT` (default), `PHRASE`
+and `BROAD`. Update the example dates for your call: the start must be in the
+future and the end within one year, using the account's timezone. Date format
+and ordering are checked locally; Google validates its timezone-specific
+forecast horizon. `MANUAL_CPC` requires `max_cpc_bid_micros` and permits an
+optional `daily_budget_micros`. `MAXIMIZE_CLICKS` requires
+`daily_budget_micros` (daily target spend), with an optional
+`max_cpc_bid_micros` ceiling. All bids and budgets are positive integer micros
+in the account currency. Other bidding strategies are not exposed.
+
+Forecasts call `KeywordPlanIdeaService.GenerateKeywordForecastMetrics` with an
+in-memory campaign description. The response has `metrics_scope: "campaign"`:
+it covers the supplied keyword set together, rather than inventing individual
+keyword forecasts. **API v25/v26 expose clicks, cost and average CPC, but do not
+expose impressions or CTR in this planless response.** Those fields return
+`null` and appear in `unsupported_metrics`. No ratio is inferred without the
+required source metrics. Forecast network selection is not exposed by this API.
+
+**Output, versions and access restrictions**
+
+- Every response includes the SDK-selected `api_version`. The dependency remains
+  `google-ads>=33.0.0`; requests and services use the same client-selected version.
+  Existing v25 imports and the client factory's version policy are unchanged.
+- Monetary values retain integer `micros`, an exact decimal string `amount`, and
+  `currency_code`, for example
+  `{"micros":1234567,"amount":"1.234567","currency_code":"EUR"}`. The tools
+  make one read-only customer currency lookup using the same client. Currency is
+  `null` if absent, never assumed; permission failures fail the tool call clearly.
+- Unavailable scalar metrics and money objects are `null`; explicitly returned
+  optional zero values stay zero. Empty result/history lists remain empty.
+- Google limits each of the three planning methods to one request per second per
+  customer. This server conservatively shares one limiter across those methods
+  per customer in each process. Concurrent/early calls receive a JSON
+  `RATE_LIMITED` tool error with `retry_after_seconds`. Automatic RPC retries and
+  implicit pagination are disabled. Multiple replicas or other applications
+  sharing a customer require coordinated throttling; Google can still return
+  quota errors. These calls also consume the project's daily operation quota.
+- API availability depends on the OAuth user's account access, the manager
+  hierarchy, project access level and permissible use. Google's current access
+  guide lists planning services as restricted for Explorer access; Basic or
+  Standard access with keyword-research permission is required for those
+  services. Test-account responses do not validate production planning access.
+  The existing server's credential and developer-token handling is preserved.
+- API errors include enum codes and request IDs without echoing Google's free-text
+  messages or request triggers. Check account permissions, `login_customer_id`,
+  planning access and quota when a call fails. Existing server audit policy
+  continues to apply to tool arguments; keep operational logs private.
+- Mocked tests do not establish live API access. An authenticated test against an
+  eligible account is required to validate live results.
+
+**Live access test through the existing OAuth connection**
+
+Run this procedure only after a separately approved release or test instance is
+running this code. A production instance running an older image cannot expose
+the new tools. Do not change the production OAuth client, signing key, callback
+URL or token storage to run the test.
+
+1. Keep OAuth secrets and any developer-token setting in the existing protected
+   server environment. Use the existing authenticated MCP connector and refresh
+   its tool list. Complete the normal Google sign-in only if prompted; never copy
+   tokens into chat, shell commands, source files or a new SDK script. A standalone
+   Python invocation can use ADC instead and would not test the connector's OAuth
+   path.
+2. Confirm all four `keyword_planner_*` tools appear. If a custom tools config is
+   mounted or selected by `GOOGLE_ADS_MCP_TOOLS_CONFIG`, add `keyword_planner: true`
+   alongside its existing namespaces. Leave its other permissions intact.
+3. Use a privately supplied eligible customer ID, or select an account using
+   `customers_list_accessible_customers`. Call
+   `keyword_planner_generate_keyword_ideas` with the following arguments,
+   replacing the placeholder privately. An existing manager-ID default is reused;
+   add `login_customer_id` only if an explicit manager override is needed.
+
+   ```json
+   {
+     "customer_id": "<CUSTOMER_ID>",
+     "seed_keywords": ["space travel"],
+     "geo_target_ids": ["2840"],
+     "language_id": "1000",
+     "network": "GOOGLE_SEARCH",
+     "page_size": 1
+   }
+   ```
+
+4. A successful response from that call validates authenticated
+   `KeywordPlanIdeaService.GenerateKeywordIdeas` access for that account at that
+   time, even if some metrics are unavailable. Successful customer listing,
+   currency lookup, or `search_geo_targets` alone does not establish planning
+   access. Record the tool name, returned `api_version` and success privately;
+   keep customer identifiers, raw results and audit records out of the repository.
+5. Wait at least 1.1 seconds between planning calls (or the returned
+   `retry_after_seconds` when rate limited). To verify the other planning methods,
+   use the historical and forecast examples above with the same account and
+   targeting, generic keywords, and a valid future forecast period. These calls
+   remain read-only; do not invoke any mutate tools during this check.
+6. If access fails, inspect the returned enum codes and request ID privately.
+   Verify the OAuth user's account access, the manager hierarchy, and Basic or
+   Standard project access with keyword-research permission. Reporting access and
+   an operational OAuth connection do not imply planning-service access. Do not
+   enable request-body/debug logging or publish environment dumps to diagnose it.
+
+Official references: [Keyword planning overview](https://developers.google.com/google-ads/api/docs/keyword-planning/overview),
+[historical options](https://developers.google.com/google-ads/api/reference/rpc/v25/HistoricalMetricsOptions),
+[planless forecasting](https://developers.google.com/google-ads/api/docs/keyword-planning/generate-forecast-metrics),
+[forecast response fields](https://developers.google.com/google-ads/api/reference/rpc/v25/KeywordForecastMetrics),
+[planning quotas](https://developers.google.com/google-ads/api/docs/best-practices/quotas#keyword_planning_service),
+and [API access levels](https://developers.google.com/google-ads/api/docs/api-policy/access-levels).
+The [third-party Keyword Planner MCP](https://github.com/ncosentino/google-keyword-planner-mcp)
+was consulted for reference; this extension uses Google's Python SDK and the
+existing server's authentication.
 
 ### Available Resources
 
