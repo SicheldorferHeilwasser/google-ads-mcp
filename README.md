@@ -14,6 +14,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that e
   - [Keyword Planner Research](#keyword-planner-research)
   - [Available Resources](#available-resources)
 - [Configuration & Security](#configuration--security)
+  - [Google Account Authorization](#google-account-authorization)
   - [Propose & Confirm Safety Workflow](#propose--confirm-safety-workflow)
   - [Configuring and Namespacing Tools](#configuring-and-namespacing-tools)
   - [Tool Call Auditability](#tool-call-auditability)
@@ -83,6 +84,13 @@ When the command finishes, note the credentials path printed to the console (`Cr
 #### Mode B: Streamable HTTP with FastMCP OAuth Proxy
 
 Setting `GOOGLE_ADS_MCP_OAUTH_CLIENT_ID` and `GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET` enables FastMCP's [OAuth proxy](https://gofastmcp.com/servers/auth/oauth-proxy) for dynamic per-user Google OAuth login and automatically switches the server transport from `stdio` to `streamable-http` (default endpoint: `http://localhost:8080/mcp`).
+
+Remote OAuth also requires a nonempty `GOOGLE_ADS_MCP_ALLOWED_EMAILS` or
+`GOOGLE_ADS_MCP_ALLOWED_SUBJECTS` account policy. Configure both for a production
+single-account deployment. Missing, empty or malformed policy fails startup.
+See [Google Account Authorization](#google-account-authorization), including
+subject discovery and existing-session compatibility, before publishing an
+External Google OAuth application.
 
 Run the server as a standalone process or container (see [Deployment](#deployment) and [Environment Variables Reference](#environment-variables-reference)), then point your MCP client at the HTTP endpoint—no server secrets are stored in client configs.
 
@@ -420,6 +428,214 @@ existing server's authentication.
 
 ## Configuration & Security
 
+### Google Account Authorization
+
+Remote OAuth uses the existing FastMCP OAuth proxy, Google's audience-pinned
+token verifier, and an additional server-side Google account policy. Publishing
+an External Google OAuth application removes Google's test-user gate; the MCP's
+account policy remains enforced independently of that publishing status.
+
+**Policy configuration and matching**
+
+- `GOOGLE_ADS_MCP_ALLOWED_EMAILS`: comma-separated exact Google account emails.
+  Entries are trimmed and compared case-insensitively. No wildcard, domain-wide,
+  Gmail-dot or plus-address alias expansion is performed.
+- `GOOGLE_ADS_MCP_ALLOWED_SUBJECTS`: comma-separated immutable Google `sub` IDs.
+  Entries are trimmed, kept as opaque strings and compared case-sensitively.
+  Never convert subject IDs to numbers.
+- At least one variable must be configured and nonempty. When both are set, the
+  validated email must appear in the email list **and** the validated subject
+  must appear in the subject list. For one authorized account, configure one
+  entry in each list. Multiple entries are sets, not positional email/subject
+  pairs. Explicit empty values, empty CSV entries and malformed entries fail
+  startup; completely unset an unused variable instead of setting it blank.
+- Even with only one list, a valid ASCII email, a valid subject, a positive token
+  lifetime and a verified-email claim are required. Only boolean `true` or the
+  literal tokeninfo string `"true"` counts as verified; `"false"`, numbers and
+  missing claims are denied.
+- Identity comes from Google's HTTPS tokeninfo/userinfo verification of the
+  upstream access token, with the expected OAuth application audience and all
+  required scopes. Client IDs, request-supplied identity headers, login hints and
+  unvalidated ID-token contents do not authorize a caller.
+- Original Google tokeninfo/userinfo identity fields are cross-checked before
+  authorization. Conflicting subjects/emails or an explicitly unverified flag
+  are rejected instead of combining them into an apparently verified identity.
+  Userinfo fallback must identify the same Google subject.
+- Policy values are read at startup. Restart every replica to apply changes.
+  Keep the values in private deployment configuration; never put real account
+  identifiers into this public repository, screenshots, issue reports or chat.
+
+**Enforcement and provider integration**
+
+The provider uses `OAuthProxy`'s public `token_verifier` constructor argument and
+the documented `_create_upstream_oauth_client` extension hook. This keeps the
+same Google authorization/token endpoints, `/auth/callback`, `/authorize`,
+`/token`, metadata, PKCE, consent/browser binding, DCR/CIMD, issuer/audience
+checks, JWT signing, refresh rotation and storage layouts as `GoogleProvider`.
+All eleven MCP tools and their input/output schemas are unchanged.
+
+New Google code-exchange and refresh responses must pass the account policy
+before FastMCP stores them. The verifier applies the policy again on every
+authenticated MCP request, including tokens issued before hardening. The stock
+claims-extraction hook runs after persistence, so it is insufficient as the
+only completion check. The completion guard also makes one read-only access to
+FastMCP's existing `_code_store` to validate in-progress legacy authorization
+codes before consuming them or writing grants. Compatibility tests cover this
+internal adapter and the OAuth routes on FastMCP 4.2.5 and 4.2.6. The dependency
+is constrained to `>=4.2.5,<4.3`; re-run these tests before dependency upgrades,
+and explicitly review the integration before allowing another minor series.
+The test runner pins coverage 7.18.0; the previous 6.5 tracer crashed internally
+while tracing modern asynchronous HTTP tests.
+
+Remote Google Ads tools require request credentials and never use ADC as a
+fallback. Local stdio keeps its existing ADC behavior. Infrastructure clients,
+including Firestore OAuth/audit storage, retain their own ADC resolution.
+This restriction does not globally disable ADC or remove any infrastructure
+credentials.
+
+**Required Coolify configuration**
+
+Set these privately in the existing service's runtime environment:
+
+| Variable | Production requirement |
+| :--- | :--- |
+| `GOOGLE_ADS_MCP_OAUTH_CLIENT_ID` | Keep the existing Google OAuth application client ID. |
+| `GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET` | Keep the existing protected client secret. Both OAuth settings must be present together. |
+| `GOOGLE_ADS_MCP_BASE_URL` | Keep the existing public HTTPS base URL and registered `/auth/callback` URI. |
+| `GOOGLE_ADS_MCP_ALLOWED_EMAILS` | Set the exact authorized primary Google email privately. |
+| `GOOGLE_ADS_MCP_ALLOWED_SUBJECTS` | Set the same account's verified Google subject privately after discovery below. |
+| `GOOGLE_ADS_MCP_JWT_SIGNING_KEY` | Preserve the current value, including any existing secret-derived default, to retain existing tokens. |
+| `GOOGLE_ADS_MCP_STORAGE_*` | Preserve backend, volume/path, database and encryption settings/keys. Use persistent protected storage. |
+
+Keep any existing manager-ID, developer-token, tools-config and audit-storage
+settings. Do not copy secret values into build arguments or source files.
+OAuth storage should be encrypted. If an existing installation has encryption
+disabled, plan an explicit tested storage transition instead of blindly changing
+its decoding configuration during this release.
+
+**Secure subject-ID discovery**
+
+1. Keep Google's application in Testing with the existing approved test user
+   while bootstrapping. In the protected deployment configuration, set only the
+   exact approved email allowlist initially; leave the subject variable unset.
+   This is a restricted bootstrap, not an unrestricted discovery mode.
+2. After an explicitly approved deployment of the hardened image, sign in through
+   the existing connector as that approved Google account. Run a read-only tool
+   such as `keyword_planner_search_geo_targets` to produce a fresh successful
+   authenticated audit event without needing a customer ID.
+3. In the private server audit logs, locate that event and read `actor.sub` with
+   `actor.auth_mode` equal to `oauth`. The event must come from this successful
+   hardened, email-allowlisted login. That subject originates from validated
+   Google identity, not from a submitted header or client ID. Audit events do not
+   need to reveal the raw access token or email to perform this check.
+4. Copy the subject directly into Coolify's private
+   `GOOGLE_ADS_MCP_ALLOWED_SUBJECTS` value, retain the email list, and restart all
+   replicas. Test the approved account again. Do not decode an unvalidated JWT,
+   dump a token database, export environment values, create a public discovery
+   endpoint, or paste the subject into this repository to discover it.
+
+An existing private audit event may also identify the subject when its approved
+Google identity is independently known. Fresh discovery under the hardened
+email-only policy provides the clearest binding.
+
+**Existing sessions and reauthorization**
+
+The application does not migrate, enumerate, re-key or delete stored sessions
+when this policy is introduced or rejects a caller. Existing authorized access
+and refresh tokens remain usable with the same issuer, signing key and storage.
+Normal FastMCP token rotation, expiry and explicitly requested revocation remain
+unchanged. Unauthorized historical tokens are blocked at request/refresh time
+even though their records remain in storage until normal expiry or explicit
+operator action.
+
+A legacy grant whose Google access token has expired may contact Google to
+refresh it before the account can be freshly validated. An unauthorized refresh
+response is rejected before updating the store or issuing MCP tokens. Re-login
+is needed if Google has revoked/expired the grant, required identity claims are
+unavailable, an in-progress code has expired, or an account is no longer allowed.
+Changing only the allowlists does not require rotating signing/storage keys.
+
+**Production release and rollback**
+
+1. Obtain separate approval for push/release/deployment. Keep Google in Testing
+   during validation. Record the current image identifier and preserve the
+   existing protected environment and OAuth storage/volume configuration.
+2. Build the image on a Docker-capable Linux host and run unit, security and smoke
+   tests. Verify the configured image starts with valid policy and fails to start
+   with missing/empty policy. No actual Docker build or live Google authentication
+   is established by mocked unit tests.
+3. Configure the approved email and, once known, subject privately. Restart every
+   replica on the hardened image. Check an existing authorized session, a fresh
+   authorized login, refresh, a disallowed account, and the eleven-tool catalog.
+   Confirm unauthorized requests cannot trigger Ads API calls or ADC fallback.
+4. Validate live Keyword Planner access using the existing OAuth procedure above.
+   Publish Google's External application only after separate approval and after
+   the server-side policy and denial checks succeed.
+5. Prefer rollback to a previously tested hardened image while retaining the
+   same policy, keys and current store. If reverting to an image without these
+   controls is necessary, first stop or block public ingress. An older image
+   ignores the allowlist variables. Returning Google to Testing alone must not
+   be relied on to revoke existing grants. Restore the hardened controls before
+   reopening the endpoint. Do not restore stale OAuth state during a routine
+   code rollback because refresh-token rotation state may have advanced.
+
+**Remaining limitations**
+
+Authorization depends on Google's identity endpoints being available. Transport
+failures, non-200 responses (including 429 and 5xx), malformed JSON and invalid
+response types from either tokeninfo or userinfo deny access, even if the other
+response has complete identity claims. There is no stale-authorization fallback.
+Errors passed to the stock Google verifier are sanitized so transport diagnostics
+cannot copy token or identity values into its logs or callback error page.
+
+A normal authenticated request makes two sequential Google identity requests,
+without caching successful authorization. Callback and authorization-code
+completion each perform their own verification. Refresh adds a Google token
+request and identity verification; transparent refresh can perform several
+identity verifications within one MCP request. Each verification has a 20-second
+overall deadline and 10-second HTTP operation timeouts. These are not a total
+MCP-request deadline: refresh, storage and other request work add time. Fresh
+HTTP clients per verification also add connection setup overhead. Production
+latency and sustainable identity-service throughput have not been measured.
+
+Google's [ID-token validation guidance](https://developers.google.com/identity/openid-connect/openid-connect#validatinganidtoken)
+warns that tokeninfo can be throttled or intermittently unavailable. This server
+retains FastMCP's opaque-access-token validation for session compatibility;
+local ID-token signature validation is not a drop-in replacement for that flow.
+No fixed tokeninfo/userinfo request allowance is assumed. The verifier performs
+no automatic retries. Apply ingress rate/concurrency limits, monitor identity
+429s/failures and authentication latency without logging tokens, and have clients
+use bounded backoff instead of tight retry loops. A future connection pool or
+short-lived verification cache requires a separate security review, including
+revocation behavior, current-policy enforcement and strict per-token isolation.
+Do not introduce a cache that permits requests during validation failures.
+
+Policy changes require a restart. Public OAuth discovery and client
+registration routes remain available as required by the existing flow, so use
+appropriate ingress rate limits. Stored tokens remain accessible to trusted
+server/storage administrators. Audit records intentionally contain Google
+subjects and may contain customer IDs and operational arguments; they are
+redacted, not anonymous. Emails, profile claims and raw OAuth tokens are excluded
+from the actor record. Restrict log/storage readers and export destinations, and
+configure retention for both stdout logs and persistent audit storage (the
+audit-storage TTL does not control stdout retention). Keep HTTP wire/body and
+framework debug logging disabled in production: inherited OAuth handlers can
+log authorization-code/session identifiers, and arbitrary third-party debug
+logging is outside the audit redactor. An account
+allowlist does not restrict which Google Ads customers that account can access;
+Google Ads roles and existing tool permissions still govern that access. This
+change does not introduce customer-ID restrictions or make Google's `adwords`
+scope read-only.
+
+A rejected Google callback uses FastMCP's inherited token-exchange error page
+(HTTP 500); no client authorization code or grant is issued. Denied MCP requests
+and denied refresh grants return HTTP 401. This callback status is an inherited
+error-handling limitation, not an indication that the account was authorized.
+
+References: [Google identity claims](https://developers.google.com/identity/openid-connect/reference),
+[Google app audience](https://support.google.com/cloud/answer/15549945?hl=en), and
+[FastMCP OAuth proxy](https://gofastmcp.com/docs/servers/auth/oauth-proxy).
+
 ### Propose & Confirm Safety Workflow
 
 All mutate tools (`assets_create_asset`, `assets_upload_video_asset`, `labels_manage_labels`, and `labels_manage_label_associations`) enforce a mandatory two-step safety workflow:
@@ -479,6 +695,8 @@ Audit records can also be persisted to `filetree`, `redis`, `firestore`, or `mem
 | `PORT` | HTTP listen port when running in Streamable HTTP mode (default: `8080`). |
 | `GOOGLE_ADS_MCP_OAUTH_CLIENT_ID` | Google Cloud OAuth 2.0 Client ID. Setting both ID and Secret enables OAuth Proxy & Streamable HTTP mode. |
 | `GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET` | Google Cloud OAuth 2.0 Client Secret. |
+| `GOOGLE_ADS_MCP_ALLOWED_EMAILS` | Comma-separated exact Google emails. Required in remote OAuth mode unless subjects alone are configured; use both lists for production. Explicit empty values are invalid. |
+| `GOOGLE_ADS_MCP_ALLOWED_SUBJECTS` | Comma-separated immutable Google subject IDs. When both lists are set, both must match. See the secure discovery procedure above. |
 | `GOOGLE_ADS_MCP_BASE_URL` | Public base URL of the HTTP server (default: `http://localhost:8080`). |
 | `GOOGLE_ADS_MCP_JWT_SIGNING_KEY` | Recommended for multi-instance or persistent HTTP deployments to sign FastMCP JWTs consistently. |
 | `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN` | Optional FastMCP setting (`true`/`false`). Disabled by default by this server because its catalog is static and idle `subscriptions/listen` streams keep request-billed serverless instances (such as Cloud Run) active. Set to `true` to opt in for clients that require `subscriptions/listen`. |
@@ -545,7 +763,7 @@ Running the server in a local rootless container isolates OAuth secrets and stor
 
 - **Stateful Streamable HTTP**: Keep stateful Streamable HTTP enabled (the default). It serves both MCP 2025 clients (`Mcp-Session-Id` + `GET` SSE) and MCP 2026 clients (sessionless `POST`). Do not enable FastMCP's `stateless_http` option on a shared endpoint, as it removes the legacy `GET` SSE channel.
 - **`subscriptions/listen` (disabled by default)**: Because this server exposes a static tool and resource catalog and never publishes runtime change notifications, FastMCP's `subscriptions/listen` handler is disabled by default (`listChanged: false`, `resources.subscribe: false`). This avoids holding idle SSE streams open on serverless platforms like Cloud Run. Current MCP `2026-07-28` clients (including current Antigravity releases) respect these capability flags; older `modelcontextprotocol/go-sdk` clients (prior to v1.8.0) that fail during tool loading with HTTP `404` / `session not found` on `subscriptions/listen` can opt back in by setting `FASTMCP_ENABLE_SUBSCRIPTIONS_LISTEN=true`.
-- **FastMCP 4 & OAuth callback compatibility**: The server targets `fastmcp>=4.2.5,<5` and `mcp[cli]>=2.0.0,<3`. The `Dockerfile` applies a version-guarded patch that stops advertising RFC 9207 `authorization_response_iss_parameter_supported` as mandatory for compatibility with Codex CLI OAuth callbacks, failing the build loudly if the upstream FastMCP target changes.
+- **FastMCP 4 & OAuth callback compatibility**: The server targets `fastmcp>=4.2.5,<4.3` and `mcp[cli]>=2.0.0,<3`. The `Dockerfile` applies a version-guarded patch that stops advertising RFC 9207 `authorization_response_iss_parameter_supported` as mandatory for compatibility with Codex CLI OAuth callbacks, failing the build loudly if the upstream FastMCP target changes.
 
 ### Google Cloud Run Deployment
 
@@ -585,7 +803,7 @@ gcloud run deploy google-ads-mcp \
   --platform managed \
   --region us-central1 \
   --allow-unauthenticated \
-  --set-env-vars="GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID,GOOGLE_ADS_MCP_OAUTH_CLIENT_ID=YOUR_CLIENT_ID,GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET=YOUR_CLIENT_SECRET,GOOGLE_ADS_MCP_BASE_URL=https://your-cloud-run-url.a.run.app,GOOGLE_ADS_MCP_JWT_SIGNING_KEY=YOUR_JWT_SIGNING_KEY,GOOGLE_ADS_MCP_STORAGE_TYPE=firestore"
+  --set-env-vars="GOOGLE_CLOUD_PROJECT=YOUR_PROJECT_ID,GOOGLE_ADS_MCP_OAUTH_CLIENT_ID=YOUR_CLIENT_ID,GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET=YOUR_CLIENT_SECRET,GOOGLE_ADS_MCP_ALLOWED_EMAILS=AUTHORIZED_GOOGLE_EMAIL,GOOGLE_ADS_MCP_BASE_URL=https://your-cloud-run-url.a.run.app,GOOGLE_ADS_MCP_JWT_SIGNING_KEY=YOUR_JWT_SIGNING_KEY,GOOGLE_ADS_MCP_STORAGE_TYPE=firestore"
 ```
 
 Add `GOOGLE_ADS_LOGIN_CUSTOMER_ID=YOUR_MANAGER_CUSTOMER_ID` to `--set-env-vars` if your accounts are accessed via a manager account.

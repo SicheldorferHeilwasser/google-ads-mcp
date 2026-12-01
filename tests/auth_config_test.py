@@ -67,6 +67,8 @@ class TestAuthConfig(unittest.TestCase):
             "GOOGLE_ADS_MCP_OAUTH_CLIENT_ID",
             "GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET",
             "GOOGLE_ADS_MCP_BASE_URL",
+            "GOOGLE_ADS_MCP_ALLOWED_EMAILS",
+            "GOOGLE_ADS_MCP_ALLOWED_SUBJECTS",
         ]
         self.orig_env = {}
         for key in self.env_keys:
@@ -193,7 +195,7 @@ class TestAuthConfig(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_client_storage()
 
-    @patch("fastmcp.server.auth.providers.google.GoogleProvider")
+    @patch("ads_mcp.oauth_security.AuthorizedGoogleProvider")
     def test_coordinator_init_with_jwt_signing_key_and_storage(
         self, mock_provider
     ):
@@ -202,6 +204,7 @@ class TestAuthConfig(unittest.TestCase):
         os.environ["GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET"] = "dummy_client_secret"
         os.environ["GOOGLE_ADS_MCP_JWT_SIGNING_KEY"] = "custom_jwt_signing_key"
         os.environ["GOOGLE_ADS_MCP_STORAGE_TYPE"] = "memory"
+        os.environ["GOOGLE_ADS_MCP_ALLOWED_EMAILS"] = "approved@example.com"
 
         # Re-import or re-evaluate coordinator logic block
         import importlib

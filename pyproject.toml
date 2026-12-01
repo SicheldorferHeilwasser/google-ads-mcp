@@ -10,7 +10,8 @@ license = "Apache-2.0"
 dependencies = [
     "google-ads>=33.0.0",
     "mcp[cli]>=2.0.0,<3",
-    "fastmcp[tasks]>=4.2.5,<5"
+    # OAuth account enforcement uses a tested 4.2.x provider extension contract.
+    "fastmcp[tasks]>=4.2.5,<4.3"
 ]
 
 description = "MCP Server for Google Ads, depends on Google Ads API."

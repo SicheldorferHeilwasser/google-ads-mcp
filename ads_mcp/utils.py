@@ -99,7 +99,7 @@ def prevent_stdio_inheritance():
 
 
 def _create_credentials() -> google.auth.credentials.Credentials:
-    """Returns Application Default Credentials with the Google Ads scope, or the FastMCP token if found."""
+    """Use request credentials; permit ADC fallback only for local stdio."""
     from fastmcp.server.dependencies import get_access_token
     from google.oauth2.credentials import Credentials
 
@@ -107,6 +107,11 @@ def _create_credentials() -> google.auth.credentials.Credentials:
     if token_obj and token_obj.token:
         # Create credentials using the access token provided by FastMCP
         return Credentials(token=token_obj.token)
+
+    if is_remote_oauth_mode():
+        from fastmcp.exceptions import ToolError
+
+        raise ToolError("Authenticated Google credentials are required.")
 
     with prevent_stdio_inheritance():
         credentials, _ = google.auth.default(scopes=[_ADS_SCOPE])

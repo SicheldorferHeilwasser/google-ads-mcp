@@ -446,7 +446,7 @@ def _extract_actor(
     *,
     fallback_session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Extracts opaque caller identity ('who') without recording raw PII."""
+    """Extracts private audit identity without email, profile or token values."""
     actor: dict[str, Any] = {}
 
     token_obj = None

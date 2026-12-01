@@ -24,7 +24,7 @@ import os
 from typing import Any
 import fastmcp
 from fastmcp import FastMCP
-from fastmcp.server.auth.providers.google import GoogleProvider
+from ads_mcp.oauth_security import AuthorizedGoogleProvider, GoogleAccountPolicy
 from fastmcp_tasks import TasksExtension
 from ads_mcp.audit import AuditMiddleware
 from ads_mcp.auth_storage import (
@@ -37,6 +37,9 @@ _CLIENT_ID = os.environ.get("GOOGLE_ADS_MCP_OAUTH_CLIENT_ID")
 _CLIENT_SECRET = os.environ.get("GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET")
 _BASE_URL = os.environ.get("GOOGLE_ADS_MCP_BASE_URL", "http://localhost:8080")
 _JWT_SIGNING_KEY = os.environ.get("GOOGLE_ADS_MCP_JWT_SIGNING_KEY")
+
+if bool(_CLIENT_ID) != bool(_CLIENT_SECRET):
+    raise ValueError("Remote OAuth requires both client ID and client secret.")
 
 
 @contextmanager
@@ -73,8 +76,11 @@ def _default_subscriptions_listen_disabled():
 
 with _default_subscriptions_listen_disabled():
     if _CLIENT_ID and _CLIENT_SECRET:
+        # Validate before constructing storage or accepting HTTP connections.
+        account_policy = GoogleAccountPolicy.from_env()
         client_storage = create_client_storage()
         provider_kwargs: dict[str, Any] = {
+            "policy": account_policy,
             "client_id": _CLIENT_ID,
             "client_secret": _CLIENT_SECRET,
             "base_url": _BASE_URL,
@@ -90,7 +96,7 @@ with _default_subscriptions_listen_disabled():
         if client_storage is not None:
             provider_kwargs["client_storage"] = client_storage
 
-        auth = GoogleProvider(**provider_kwargs)
+        auth = AuthorizedGoogleProvider(**provider_kwargs)
         mcp = FastMCP("Google Ads Server", auth=auth)
     else:
         mcp = FastMCP("Google Ads Server")
